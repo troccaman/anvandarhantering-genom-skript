@@ -1,0 +1,76 @@
+#!/usr/bin/bash
+# location: /usr/local/sbin/user_mngt
+# location ref: https://specifications.freedesktop.org/fhs/latest/sbin.html
+
+# Loggfil för lyckade add-, remove- och lösenordsoperationer.
+LOG_FILE="/var/log/user_mngt.log"
+
+# Användarkonton kan bara skapas, ändras och tas bort av root.
+if [[ "$EUID" -ne 0 ]]; then
+    echo "Error: scriptet måste köras som root." >&2
+    exit 1
+fi
+
+# Skriptet ska ta exakt ett argument: sökvägen till CSV-filen.
+if [[ "$#" -ne 1 ]]; then
+    echo "Error: exakt ett argument krävs: sökvägen till CSV-filen." >&2
+    exit 1
+fi
+
+CSV_FILE="$1"
+
+# Argumentet måste vara en vanlig fil.
+if [[ ! -f "$CSV_FILE" ]]; then
+    echo "Error: argumentet måste peka på en vanlig fil." >&2
+    exit 1
+fi
+
+# Läser CSV-filen rad för rad.
+# Varje rad innehåller: förnamn, efternamn, lösenord, operation.
+while IFS=',' read -r firstname lastname password operation || [[ -n "$firstname" ]]; do
+
+    # Tar bort eventuella dolda radslutstecken från sista fältet.
+    operation="${operation//$'\r'/}"
+
+    # Skapar kontonamn:
+    # tre första tecknen i förnamnet + hela efternamnet.
+    username="${firstname:0:3}${lastname:0:3}"
+    username="${username,,}"
+
+    if [[ "$operation" == "add" ]]; then
+
+        # Skapar användare med hemkatalog och filer från /etc/skel.
+        # --disabled-login används först så att kontot inte aktiveras innan lösenordet sätts.
+        if adduser --disabled-login --gecos "" "$username" >/dev/null 2>&1; then
+            echo "Add $username"
+            echo "Add $username" >> "$LOG_FILE"
+
+            # Sätt lösenordet från CSV-filen.
+            # chpasswd läser formatet användare:lösenord från stdin.
+            if echo "$username:$password" | chpasswd >/dev/null 2>&1; then
+                echo "Setting password for $username"
+                echo "Setting password for $username" >> "$LOG_FILE"
+            else
+                echo "Error: kunde inte sätta lösenord för $username." >&2
+            fi
+
+        else
+            echo "Error: kunde inte skapa användaren $username." >&2
+        fi
+
+    elif [[ "$operation" == "remove" ]]; then
+
+        # Tar bort användaren och hemkatalogen.
+        if deluser --remove-home "$username" >/dev/null 2>&1; then
+            echo "Remove $username"
+            echo "Remove $username" >> "$LOG_FILE"
+        else
+            echo "Error: kunde inte ta bort användaren $username." >&2
+        fi
+
+    else
+        # Okänd operation ignoreras inte, utan ger fel så att fel i CSV-filen upptäcks.
+        echo "Error: okänd operation '$operation' för $username." >&2
+    fi
+
+done < "$CSV_FILE"
